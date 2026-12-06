@@ -1,10 +1,15 @@
 {
-    "id_name": "e_ffmpeg",
+    "id": "e_ffmpeg",
     "name": "Ffmpeg Downloader (Dev)",
-    "version": 6,
+    "version": "1.7.0",
     "author": "tom",
     "description": "",
-    "dependencies": {
-        "e_7zip": 1
-    }
+    "dependencies": [
+        {
+            "id": "e_7zip",
+            "min": "1.2.0"
+        }
+    ],
+    "operatingSystems": [],
+    "minCliVersion": "2.1.0"
 }
