@@ -4,6 +4,11 @@ class e_ffmpeg{
     private static $tools = ['ffmpeg','ffprobe','ffplay'];
 
     public static function init(){
+        // Questions need someone at a terminal, unattended runs skip them.
+        if(!sysenv::terminalInfo()['tty']){
+            return;
+        }
+
         if(!self::path()){
             echo "A package requires ffmpeg to be installed, do you want to install it?\n";
             if(user_input::yesNo()){
@@ -90,7 +95,7 @@ class e_ffmpeg{
         }
 
         // First line looks like "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) ..."
-        exec(escapeshellarg($path) . ' -version 2>&1', $out, $code);
+        exec(cmd::arg($path) . ' -version 2>&1', $out, $code);
         if($code === 0 && preg_match('/version\s+(\S+)/', $out[0] ?? '', $m)){
             return $m[1];
         }
@@ -141,8 +146,8 @@ class e_ffmpeg{
 
     //Windows
     private static function installWindows():bool{
-        $sevenZip = self::sevenZip();
-        if(!$sevenZip){
+        // Checked before the 100MB+ download. 7zip's install question comes from e_7zip::init(), which runs first as a dependency.
+        if(!class_exists('e_7zip') || !e_7zip::path()){
             mklog(3, "7zip is needed to extract the ffmpeg download but it is not installed");
             return false;
         }
@@ -176,11 +181,10 @@ class e_ffmpeg{
         echo "Extracting ffmpeg build using 7zip...\n";
         // Extract into the base; the archive holds one top folder (ffmpeg-<ver>-full_build\)
         // so it lands as ...\ffmpeg\ffmpeg-<ver>-full_build\bin\ffmpeg.exe automatically.
-        exec(escapeshellarg($sevenZip) . ' x ' . escapeshellarg($archive) . ' -o' . escapeshellarg($base) . ' -y', $out, $code);
+        $extracted = e_7zip::extract($archive, $base);
         @unlink($archive);
 
-        if($code > 1){   // 0 = ok, 1 = warning, 2+ = real error
-            mklog(3, "7z extraction failed (code $code):\n" . implode("\n", $out));
+        if(!$extracted){
             return false;
         }
 
@@ -189,23 +193,6 @@ class e_ffmpeg{
             return false;
         }
         return true;
-    }
-
-    /**
-     * Finds 7z.exe, offering to install it through the e_7zip package when that is available.
-     */
-    private static function sevenZip():?string{
-        if(!class_exists('e_7zip')){
-            return cmd::which('7z');
-        }
-
-        if(!e_7zip::path()){
-            echo "ffmpeg needs 7zip to extract its download, do you want to install it?\n";
-            if(!user_input::yesNo() || !e_7zip::install()){
-                return null;
-            }
-        }
-        return e_7zip::path();
     }
 
     private static function isOwnInstall(string $path):bool{
