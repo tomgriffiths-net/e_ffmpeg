@@ -1,7 +1,13 @@
 <?php
+/**
+ * ffmpeg on Windows (gyan.dev's full build, per user), Ubuntu/Debian (apt) and Fedora (dnf). Fedora's own ffmpeg-free is built without
+ * the H.264 and H.265 encoders (libx264, libx265), so on Fedora RPM Fusion's full ffmpeg is installed instead, see hasFullEncoders().
+ */
 class e_ffmpeg{
     private static $url = 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-full.7z';
     private static $tools = ['ffmpeg','ffprobe','ffplay'];
+    // CPU encoders a full build has and ffmpeg-free doesn't, which video_encoder uses.
+    public const FULL_ENCODERS = ['libx264', 'libx265'];
 
     public static function init(){
         // Questions need someone at a terminal, unattended runs skip them.
@@ -15,6 +21,15 @@ class e_ffmpeg{
                 self::install();
             }
             return;
+        }
+
+        // Fedora's own ffmpeg-free can't encode H.264 or H.265.
+        if(PHP_OS_FAMILY !== 'Windows' && linuxcmd::packageManager() === 'dnf' && !self::hasFullEncoders()){
+            echo "ffmpeg is installed without the H.264 and H.265 encoders (" . implode(", ", self::missingEncoders()) . " are missing, this is Fedora's ffmpeg-free),\n"
+                . "would you like to switch to RPM Fusion's full ffmpeg? This adds the RPM Fusion free repository.\n";
+            if(user_input::yesNo()){
+                self::install();
+            }
         }
 
         if(!self::isRegistered()){
@@ -102,8 +117,43 @@ class e_ffmpeg{
         return null;
     }
 
+    /**
+     * The encoders of FULL_ENCODERS (or those given) that the installed ffmpeg doesn't have.
+     *
+     * @param array|null $encoders Encoder names as used with -c:v, FULL_ENCODERS if null.
+     * @return array The missing ones, all of them if ffmpeg isn't installed.
+     */
+    public static function missingEncoders(?array $encoders=null):array{
+        $encoders ??= self::FULL_ENCODERS;
+        $path = self::path();
+        if(!$path){
+            return $encoders;
+        }
+        exec(cmd::arg($path) . ' -hide_banner -encoders 2>&1', $out, $code);
+        $listed = [];
+        foreach($out as $line){
+            // " V....D libx264              libx264 H.264 / AVC ..."
+            if(preg_match('/^\s*[VAS][.A-Z]{5}\s+(\S+)/', $line, $m) === 1){
+                $listed[$m[1]] = true;
+            }
+        }
+        return array_values(array_filter($encoders, fn($encoder) => !isset($listed[$encoder])));
+    }
+    /**
+     * Whether the installed ffmpeg has the H.264 and H.265 encoders (libx264, libx265), which Fedora's ffmpeg-free doesn't.
+     */
+    public static function hasFullEncoders():bool{
+        return self::missingEncoders() === [];
+    }
+    /**
+     * Installs ffmpeg and makes its commands work. On Fedora an ffmpeg without the H.264 and H.265 encoders (ffmpeg-free)
+     * is replaced by RPM Fusion's full ffmpeg, elsewhere an installed ffmpeg is left as it is.
+     *
+     * @return boolean Whether ffmpeg is installed (on Fedora: with the full encoders) and on PATH.
+     */
     public static function install():bool{
-        if(self::path()){
+        $fedora = PHP_OS_FAMILY !== 'Windows' && linuxcmd::packageManager() === 'dnf';
+        if(self::path() && (!$fedora || self::hasFullEncoders())){
             mklog(1, "ffmpeg already installed (" . self::version() . ")");
             return self::register();
         }
@@ -211,17 +261,59 @@ class e_ffmpeg{
 
     //Linux
     private static function installLinux():bool{
-        if(!cmd::which('apt-get')){
-            mklog(3, "Automatic ffmpeg install needs apt (Ubuntu/Debian), please install ffmpeg with your package manager");
+        $manager = linuxcmd::packageManager();
+        if($manager === null){
+            mklog(3, "Automatic ffmpeg install needs apt (Ubuntu/Debian) or dnf (Fedora), please install ffmpeg with your package manager");
             return false;
         }
         if(!is_admin::check()){
             mklog(1, "Installing ffmpeg needs root, you may be asked for your sudo password");
         }
 
-        echo "Installing ffmpeg with apt, this can take a few minutes...\n";
-        if(!linuxcmd::aptInstall('ffmpeg') || !self::path()){
-            mklog(3, "Failed to install ffmpeg with apt");
+        if($manager === 'apt'){
+            echo "Installing ffmpeg with apt, this can take a few minutes...\n";
+            if(!linuxcmd::install(['apt' => 'ffmpeg']) || !self::path()){
+                mklog(3, "Failed to install ffmpeg with apt");
+                return false;
+            }
+            return true;
+        }
+        return self::installFedora();
+    }
+
+    /**
+     * Fedora: RPM Fusion's full ffmpeg, from its free repository (set up here if it isn't). Fedora's own ffmpeg-free is swapped for it,
+     * as RPM Fusion says to, --allowerasing lets dnf replace ffmpeg-free's libraries that other programs share.
+     */
+    private static function installFedora():bool{
+        if(!linuxcmd::isInstalled(['dnf' => 'rpmfusion-free-release'])){
+            $release = (string) (sysenv::info()['major'] ?? '');
+            if(preg_match('/^\d+$/', $release) !== 1){
+                mklog(3, "Couldn't tell which Fedora release this is, to set up RPM Fusion");
+                return false;
+            }
+            $url = "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$release.noarch.rpm";
+            echo "Adding the RPM Fusion free repository (for the full ffmpeg)...\n";
+            mklog(1, "Installing $url");
+            if(linuxcmd::sudo('dnf install -y -q ' . cmd::arg($url)) !== 0 || !linuxcmd::isInstalled(['dnf' => 'rpmfusion-free-release'])){
+                mklog(3, "Failed to add the RPM Fusion free repository");
+                return false;
+            }
+        }
+
+        echo "Installing RPM Fusion's ffmpeg, this can take a few minutes...\n";
+        if(linuxcmd::isInstalled(['dnf' => 'ffmpeg-free'])){
+            $code = linuxcmd::sudo('dnf swap -y -q ffmpeg-free ffmpeg --allowerasing');
+        }
+        else{
+            $code = linuxcmd::sudo('dnf install -y -q --allowerasing ffmpeg');
+        }
+        if($code !== 0 || !self::path()){
+            mklog(3, "Failed to install RPM Fusion's ffmpeg (dnf exit $code)");
+            return false;
+        }
+        if(!self::hasFullEncoders()){
+            mklog(3, "ffmpeg is installed but still without " . implode(", ", self::missingEncoders()) . ", run: sudo dnf swap ffmpeg-free ffmpeg --allowerasing");
             return false;
         }
         return true;
